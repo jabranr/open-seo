@@ -10,6 +10,7 @@ import { DataforseoChargedTaskError } from "@/server/lib/dataforseo/envelope";
 import {
   fetchLiveSerp,
   fetchLocalSerpTaskResult,
+  fetchRankCheckSerp,
   fetchRankCheckTaskResult,
   postLocalSerpTasks,
   postRankCheckTasks,
@@ -57,6 +58,39 @@ describe("live SERP", () => {
       data: [],
       billing: { costUsd: 0.002 },
     });
+  });
+});
+
+describe("live rank check", () => {
+  it("does not send stop_crawl_on_match, which Google tasks now reject", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        status_code: 20000,
+        tasks: [
+          {
+            status_code: 20000,
+            path: ["v3", "serp", "google", "organic", "live", "advanced"],
+            cost: 0.002,
+            result: [{ items: [] }],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRankCheckSerp({
+      keyword: "alpha",
+      keywordId: "kw-1",
+      locationCode: 2840,
+      languageCode: "en",
+      device: "mobile",
+      targetDomain: "example.com",
+      depth: 40,
+    });
+
+    expect(
+      JSON.stringify(parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1])),
+    ).not.toMatch(/stop_crawl_on_match|find_targets_in/);
   });
 });
 
@@ -110,18 +144,11 @@ describe("rank check task queue", () => {
       ),
     ).toEqual(["https://api.dataforseo.com/v3/serp/google/organic/task_post"]);
 
-    // Every posted task asks DataForSEO to stop crawling at the target's
-    // organic listing — that is what cuts the actual crawl cost for ranking
-    // domains without false "not ranking" stops on sitelinks/PAA mentions.
-    const stopCrawl = {
-      stop_crawl_on_match: [
-        { match_value: "example.com", match_type: "with_subdomains" },
-      ],
-      find_targets_in: ["organic"],
-    };
+    // Since 2026-11-30 DataForSEO rejects Google tasks carrying
+    // stop_crawl_on_match (40501 Invalid Field), so no posted task may ask for it.
     expect(
-      parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1]),
-    ).toMatchObject([stopCrawl, stopCrawl, stopCrawl]);
+      JSON.stringify(parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1])),
+    ).not.toMatch(/stop_crawl_on_match|find_targets_in/);
     expect(result.data).toEqual([
       {
         keyword: "alpha",
